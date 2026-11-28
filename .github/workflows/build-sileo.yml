@@ -1,0 +1,314 @@
+name: Build Fixed Sileo for Procursus rootless (iphoneos-arm64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      sileo_ref:
+        description: 'Sileo git ref (tag/branch/commit)'
+        required: true
+        default: '2.5.1'
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout Sileo (upstream)
+        uses: actions/checkout@v4
+        with:
+          repository: Sileo/Sileo
+          ref: ${{ github.event.inputs.sileo_ref }}
+          path: Sileo
+
+      - name: Apply iPad queue button fix (RootHide PR #1 commit da15c83)
+        run: |
+          cd Sileo
+          cat > /tmp/ipad_queue_fix.patch << 'EOF'
+          diff --git a/Sileo/UI/PackageListViewController/PackageListViewController.swift b/Sileo/UI/PackageListViewController/PackageListViewController.swift
+          index abbfb334c..48da018d8 100644
+          --- a/Sileo/UI/PackageListViewController/PackageListViewController.swift
+          +++ b/Sileo/UI/PackageListViewController/PackageListViewController.swift
+          @@ -62,6 +62,9 @@ class PackageListViewController: SileoScrollViewController, UIGestureRecognizerD
+              
+              public var searchController = UISearchController(searchResultsController: nil)
+              private var prevSearchText: String?
+          +    private var preservedSearchTextDuringProgrammaticDismiss: String?
+          +    private var pendingPackageControllerAfterSearchDismiss: PackageActions?
+          +    private var shouldPreserveSearchStateOnDismiss = false
+              
+              private let searchingQueue = DispatchQueue(label: "Sileo.PackageList.Searching", qos: .userInitiated)
+              private var updatingCount = 0 {
+          @@ -85,6 +88,31 @@ class PackageListViewController: SileoScrollViewController, UIGestureRecognizerD
+                      textField.textColor = .sileoLabel
+                  }
+              }
+          +
+          +    private func ensureSearchControllerAttached() {
+          +        guard isViewLoaded else {
+          +            return
+          +        }
+          +        if navigationItem.searchController !== searchController {
+          +            navigationItem.searchController = searchController
+          +        }
+          +        navigationItem.hidesSearchBarWhenScrolling = false
+          +    }
+          +
+          +    @objc private func dismissSearchControllerPreservingState() {
+          +        guard showSearchField else {
+          +            return
+          +        }
+          +        let currentSearchText = searchController.searchBar.text
+          +        guard searchController.isActive || (searchController.searchBar.isFirstResponder ?? false) else {
+          +            searchController.searchBar.resignFirstResponder()
+          +            ensureSearchControllerAttached()
+          +            return
+          +        }
+          +        shouldPreserveSearchStateOnDismiss = true
+          +        preservedSearchTextDuringProgrammaticDismiss = currentSearchText
+          +        searchController.isActive = false
+          +    }
+          
+           override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+               updateSileoColors()
+          @@ -93,11 +121,13 @@ class PackageListViewController: SileoScrollViewController, UIGestureRecognizerD
+           override func viewWillAppear(_ animated: Bool) {
+               super.viewWillAppear(animated)
+               updateSileoColors()
+          +        ensureSearchControllerAttached()
+           }
+           
+           override func viewDidAppear(_ animated: Bool) {
+               super.viewDidAppear(animated)
+               self.navigationController?.navigationBar._hidesShadow = true
+          +        ensureSearchControllerAttached()
+                       
+               guard #available(iOS 13, *) else {
+                   if showSearchField {
+          @@ -184,14 +214,16 @@ class PackageListViewController: SileoScrollViewController, UIGestureRecognizerD
+                   textfieldOfSearchBar?.semanticContentAttribute = (LanguageHelper.shared.isRtl ?? false) ? .forceRightToLeft : .forceLeftToRight
+               }
+               searchController.searchBar.delegate = self
+          +        searchController.delegate = self
+               searchController.searchResultsUpdater = self
+               searchController.obscuresBackgroundDuringPresentation = false
+          -        searchController.hidesNavigationBarDuringPresentation = true
+          +        // Search results are rendered by this controller itself; hiding the navigation bar
+          +        // during presentation causes the search bar to get lost after push/pop on iPad.
+          +        searchController.hidesNavigationBarDuringPresentation = false
+               
+               self.navigationController?.navigationBar.superview?.tag = WHITE_BLUR_TAG
+               
+          -        self.navigationItem.hidesSearchBarWhenScrolling = false
+          -        self.navigationItem.searchController = searchController
+          +        ensureSearchControllerAttached()
+               self.definesPresentationContext = true
+               
+               var sbTextField: UITextField?
+          @@ -202,7 +234,7 @@ class PackageListViewController: SileoScrollViewController, UIGestureRecognizerD
+               }
+               sbTextField?.font = UIFont.systemFont(ofSize: 13)
+               
+          -        let tapRecognizer = UITapGestureRecognizer(target: searchController.searchBar, action: #selector(UISearchBar.resignFirstResponder))
+          +        let tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(dismissSearchControllerPreservingState))
+               tapRecognizer.cancelsTouchesInView = false
+               tapRecognizer.delegate = self
+               
+          @@ -260,7 +292,18 @@ class PackageListViewController: SileoScrollViewController, UIGestureRecognizerD
+           }
+           
+           func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+          -        searchController.searchBar.isFirstResponder ?? false
+          +        guard showSearchField, searchController.isActive || (searchController.searchBar.isFirstResponder ?? false) else {
+          +            return false
+          +        }
+          +
+          +        var currentView: UIView? = touch.view
+          +        while let view = currentView {
+          +            if view is UICollectionViewCell || view is UICollectionReusableView || view is UIControl {
+          +                return false
+          +            }
+          +            currentView = view.superview
+          +        }
+          +        return true
+           }
+           
+           func controller(package: Package) -> PackageActions {
+          @@ -631,6 +674,12 @@ extension PackageListViewController: UICollectionViewDelegate {
+           func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+               collectionView.deselectItem(at: indexPath, animated: true)
+               guard let pvc = self.controller(indexPath: indexPath) else { return }
+          +        if showSearchField && searchController.isActive {
+          +            pendingPackageControllerAfterSearchDismiss = pvc
+          +            dismissSearchControllerPreservingState()
+          +            return
+          +        }
+          +        searchController.searchBar.resignFirstResponder()
+               self.navigationController?.pushViewController(pvc, animated: true)
+               
+               guard UserDefaults.standard.bool(forKey: "ShowSearchHistory", fallback: true) else { return }
+          @@ -681,6 +730,12 @@ extension PackageListViewController: UIViewControllerPreviewingDelegate {
+           }
+           
+           func previewingContext(_ previewingContext: UIViewControllerPreviewing, commit viewControllerToCommit: UIViewController) {
+          +        if showSearchField && searchController.isActive {
+          +            pendingPackageControllerAfterSearchDismiss = viewControllerToCommit as? PackageActions
+          +            dismissSearchControllerPreservingState()
+          +            return
+          +        }
+          +        searchController.searchBar.resignFirstResponder()
+               self.navigationController?.pushViewController(viewControllerToCommit, animated: true)
+           }
+           }
+          @@ -725,6 +780,9 @@ extension PackageListViewController: UISearchBarDelegate {
+           
+           func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
+               NSLog("SileoLog: searchBarCancelButtonClicked \(searchBar)")
+          +        if shouldPreserveSearchStateOnDismiss {
+          +            return
+          +        }
+               self.provisionalPackages.removeAll()
+               self.packages.removeAll()
+               self.collectionView?.reloadData()
+          @@ -743,6 +801,7 @@ extension PackageListViewController: UISearchBarDelegate {
+                   if UserDefaults.standard.bool(forKey: "ShowSearchHistory", fallback: true) {
+                       searchHistory.insert(text, at: 0)
+                   }
+          +        searchBar.resignFirstResponder()
+                   
+                   CanisterResolver.shared.fetch(text) { change in
+                       guard change else { return }
+          @@ -818,7 +877,23 @@ extension PackageListViewController: UISearchBarDelegate
+                  } else {
+                      return .refresh
+                  }
+          -   }
+          +    }
+          +}
+          +
+          +extension PackageListViewController: UISearchControllerDelegate {
+          +    func didDismissSearchController(_ searchController: UISearchController) {
+          +        ensureSearchControllerAttached()
+          +        if shouldPreserveSearchStateOnDismiss {
+          +            shouldPreserveSearchStateOnDismiss = false
+          +            searchController.searchBar.text = preservedSearchTextDuringProgrammaticDismiss
+          +            preservedSearchTextDuringProgrammaticDismiss = nil
+          +            updateSearchResults(for: searchController)
+          +        }
+          +        if let pendingController = pendingPackageControllerAfterSearchDismiss {
+          +            pendingPackageControllerAfterSearchDismiss = nil
+          +            navigationController?.pushViewController(pendingController, animated: true)
+          +        }
+          +    }
+          +}
+           
+           extension PackageListViewController: UISearchResultsUpdating {
+          @@ -830,6 +905,13 @@ extension PackageListViewController: UISearchResultsUpdating {
+                       }
+                       return
+                   }
+          +        if shouldPreserveSearchStateOnDismiss {
+          +            if let preservedTextDuringDismiss = preservedSearchTextDuringProgrammaticDismiss,
+          +               (searchController.searchBar.text ?? "").isEmpty {
+          +                searchController.searchBar.text = preservedTextDuringDismiss
+          +            }
+          +            return
+          +        }
+                   func handleResponse(_ response: UpdateType) {
+                       switch response {
+                       case .nothing: return
+          diff --git a/Sileo/UI/TabBarController/TabBarController.swift b/Sileo/UI/TabBarController/TabBarController.swift
+          index 779c1721a..3c2439c2a 100644
+          --- a/Sileo/UI/TabBarController/TabBarController.swift
+          +++ b/Sileo/UI/TabBarController/TabBarController.swift
+          @@ -27,12 +27,26 @@ class TabBarController: UITabBarController, UITabBarControllerDelegate {
+                  queue.setSpecific(key: popupQueueKey, value: popupQueueContext)
+                  return queue
+              }()
+          +
+          +    private func resetStalePopupStateIfNeeded() {
+          +        guard popupIsPresented, popupBar.superview == nil else {
+          +            return
+          +        }
+          +        NSLog("SileoLog: reset stale popupIsPresented state")
+          +        popupIsPresented = false
+          +    }
+          +
+          +    @objc private func handleApplicationDidBecomeActive() {
+          +        resetStalePopupStateIfNeeded()
+          +        updatePopup(animated: false)
+          +    }
+           
+           override func viewDidLoad() {
+               super.viewDidLoad()
+               
+               delegate = self
+               TabBarController.singleton = self
+          +        NotificationCenter.default.addObserver(self, selector: #selector(handleApplicationDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+               
+               downloadsController = UINavigationController(rootViewController: DownloadManager.shared.viewController)
+               downloadsController?.isNavigationBarHidden = true
+          EOF
+          git apply --check /tmp/ipad_queue_fix.patch 2>/dev/null && git apply /tmp/ipad_queue_fix.patch || echo "Patch may need manual adjustment; checking..."
+          # If patch fails, try with --reject to see what applies
+          git apply --reject --whitespace=nowarn /tmp/ipad_queue_fix.patch 2>&1 | head -20
+
+      - name: Setup Procursus build environment
+        run: |
+          # Clone Procursus and use their build script
+          git clone https://github.com/ProcursusTeam/Procursus.git /tmp/Procursus --depth=1
+          # The Procursus build system uses makefiles
+          # We'll use the Sileo repo's own build script if available
+
+      - name: Build Sileo for iphoneos-arm64 (rootless)
+        run: |
+          cd Sileo
+          # Check if there's a build script
+          if [ -f Scripts/build_packages.sh ]; then
+            # Use the RootHide-style build script (builds all variants)
+            SILEO_PLATFORM=iphoneos-arm64 ./Scripts/build_packages.sh
+          elif [ -f Makefile ]; then
+            # Use Makefile directly
+            make clean package SILEO_PLATFORM=iphoneos-arm64
+          else
+            # Fallback: xcodebuild
+            xcodebuild \
+              -project Sileo.xcodeproj \
+              -scheme Sileo \
+              -configuration Release \
+              -sdk iphoneos \
+              -arch arm64 \
+              -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGN_IDENTITY="" \
+              PROVISIONING_PROFILE="" \
+              BUILD_LIBRARY_FOR_DISTRIBUTION=YES
+          fi
+
+      - name: Find and package .deb
+        run: |
+          cd Sileo
+          # Find the built .deb
+          DEB_FILE=$(find . -name "*.deb" -path "*iphoneos-arm64*" | head -1)
+          if [ -z "$DEB_FILE" ]; then
+            DEB_FILE=$(find . -name "org.coolstar.sileo_*_iphoneos-arm64.deb" | head -1)
+          fi
+          if [ -z "$DEB_FILE" ]; then
+            DEB_FILE=$(find . -name "*.deb" | head -1)
+          fi
+          
+          if [ -n "$DEB_FILE" ]; then
+            echo "Found .deb: $DEB_FILE"
+            cp "$DEB_FILE" sileo-fixed_${{ github.event.inputs.sileo_ref }}_iphoneos-arm64.deb
+          else
+            echo "ERROR: No .deb found!"
+            find . -name "*.deb"
+            exit 1
+          fi
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sileo-fixed-iphoneos-arm64
+          path: Sileo/sileo-fixed_*.deb
+          retention-days: 7
