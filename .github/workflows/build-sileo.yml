@@ -260,6 +260,13 @@ jobs:
           # The Procursus build system uses makefiles
           # We'll use the Sileo repo's own build script if available
 
+      - name: Install build dependencies
+        run: |
+          # Install ldid and other required tools
+          brew install ldid
+          # Install any other missing dependencies
+          brew install dpkg  # for dpkg-deb
+
       - name: Build Sileo for iphoneos-arm64 (rootless)
         run: |
           cd Sileo
