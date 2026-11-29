@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest  # Use latest macOS runner for maximum availability
+    runs-on: macos-latest
     timeout-minutes: 90
 
     steps:
@@ -81,12 +81,12 @@ jobs:
                updateSileoColors()
           +        ensureSearchControllerAttached()
            }
-           
+          
            override func viewDidAppear(_ animated: Bool) {
                super.viewDidAppear(animated)
                self.navigationController?.navigationBar._hidesShadow = true
           +        ensureSearchControllerAttached()
-                       
+                      
                guard #available(iOS 13, *) else {
                    if showSearchField {
           @@ -184,14 +214,16 @@ class PackageListViewController: SileoScrollViewController, UIGestureRecognizerD
@@ -112,15 +112,15 @@ jobs:
           @@ -202,7 +234,7 @@ class PackageListViewController: SileoScrollViewController, UIGestureRecognizerD
                }
                sbTextField?.font = UIFont.systemFont(ofSize: 13)
-               
+              
           -        let tapRecognizer = UITapGestureRecognizer(target: searchController.searchBar, action: #selector(UISearchBar.resignFirstResponder))
           +        let tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(dismissSearchControllerPreservingState))
-               tapRecognizer.cancelsTouchesInView = false
+               tapRecognizer.cancelsTouchInView = false
                tapRecognizer.delegate = self
                
           @@ -260,7 +292,18 @@ class PackageListViewController: SileoScrollViewController, UIGestureRecognizerD
            }
-           
+          
            func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
           -        searchController.searchBar.isFirstResponder ?? false
           +        guard showSearchField, searchController.isActive || (searchController.searchBar.isFirstResponder ?? false) else {
@@ -136,9 +136,9 @@ jobs:
           +        }
           +        return true
            }
-           
+          
            func controller(package: Package) -> PackageActions {
-          @@ -631,6 +674,12 @@ extension PackageListViewController: UICollectionViewDelegate {
+          @@ -631,6 +674,12 @@ extension PackageListViewController: UICollectionViewDelegate
            func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
                collectionView.deselectItem(at: indexPath, animated: true)
                guard let pvc = self.controller(indexPath: indexPath) else { return }
@@ -149,11 +149,11 @@ jobs:
           +        }
           +        searchController.searchBar.resignFirstResponder()
                self.navigationController?.pushViewController(pvc, animated: true)
-               
+              
                guard UserDefaults.standard.bool(forKey: "ShowSearchHistory", fallback: true) else { return }
-          @@ -681,6 +730,12 @@ extension PackageListViewController: UIViewControllerPreviewingDelegate {
+          @@ -681,6 +730,12 @@ extension PackageListViewController: UIViewControllerPreviewingDelegate
            }
-           
+          
            func previewingContext(_ previewingContext: UIViewControllerPreviewing, commit viewControllerToCommit: UIViewController) {
           +        if showSearchField && searchController.isActive {
           +            pendingPackageControllerAfterSearchDismiss = viewControllerToCommit as? PackageActions
@@ -164,8 +164,8 @@ jobs:
                self.navigationController?.pushViewController(viewControllerToCommit, animated: true)
            }
            }
-          @@ -725,6 +780,9 @@ extension PackageListViewController: UISearchBarDelegate {
-           
+          @@ -725,6 +780,9 @@ extension PackageListViewController: UISearchBarDelegate
+          
            func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
                NSLog("SileoLog: searchBarCancelButtonClicked \(searchBar)")
           +        if shouldPreserveSearchStateOnDismiss {
@@ -174,12 +174,12 @@ jobs:
                self.provisionalPackages.removeAll()
                self.packages.removeAll()
                self.collectionView?.reloadData()
-          @@ -743,6 +801,7 @@ extension PackageListViewController: UISearchBarDelegate {
+          @@ -743,6 +801,7 @@ extension PackageListViewController: UISearchBarDelegate
                    if UserDefaults.standard.bool(forKey: "ShowSearchHistory", fallback: true) {
                        searchHistory.insert(text, at: 0)
                    }
           +        searchBar.resignFirstResponder()
-                   
+                  
                    CanisterResolver.shared.fetch(text) { change in
                        guard change else { return }
           @@ -818,7 +877,23 @@ extension PackageListViewController: UISearchBarDelegate
@@ -205,9 +205,9 @@ jobs:
           +        }
           +    }
           +}
-           
+          
            extension PackageListViewController: UISearchResultsUpdating {
-          @@ -830,6 +905,13 @@ extension PackageListViewController: UISearchResultsUpdating {
+          @@ -830,6 +905,13 @@ extension PackageListViewController: UISearchResultsUpdating
                        }
                        return
                    }
@@ -242,16 +242,14 @@ jobs:
           +        resetStalePopupStateIfNeeded()
           +        updatePopup(animated: false)
           +    }
-           
+          
            override func viewDidLoad() {
                super.viewDidLoad()
                
                delegate = self
                TabBarController.singleton = self
           +        NotificationCenter.default.addObserver(self, selector: #selector(handleApplicationDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
-               
-               downloadsController = UINavigationController(rootViewController: DownloadManager.shared.viewController)
-               downloadsController?.isNavigationBarHidden = true
+          
           EOF
           git apply --check /tmp/ipad_queue_fix.patch 2>/dev/null && git apply /tmp/ipad_queue_fix.patch || echo "Patch may need manual adjustment; checking..."
           # If patch fails, try with --reject to see what applies
@@ -262,10 +260,40 @@ jobs:
           cd Sileo
           # Update Alderis to 1.2.4+ which fixes Swift 6 / iOS 18 SDK compatibility
           # Fixes: "Property 'tab' with type 'ColorPickerTab' cannot override a property with type 'UITab?'"
-          sed -i '' 's/branch = master;/kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;/' Sileo.xcodeproj/project.pbxproj
-          sed -i '' 's/branch = master;/kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;/' Sileo.xcodeproj/project.pbxproj
-          # Also fix the spm-fixes branch reference
-          sed -i '' 's/branch = spm-fixes;/kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;/' Sileo.xcodeproj/project.pbxproj
+          cat > /tmp/fix_alderis.py << 'PYEOF'
+import re
+
+with open('Sileo.xcodeproj/project.pbxproj', 'r') as f:
+    content = f.read()
+
+# Fix both Alderis package references (there are two in the file)
+# Pattern 1: branch = master; -> kind = upToNextMajorVersion; minimumVersion = 1.2.4;
+content = re.sub(
+    r'(\s*branch\s*=\s*master\s*;\s*kind\s*=\s*branch\s*;)',
+    'kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;',
+    content
+)
+
+# Pattern 2: branch = spm-fixes; -> kind = upToNextMajorVersion; minimumVersion = 1.2.4;
+content = re.sub(
+    r'(\s*branch\s*=\s*spm-fixes\s*;\s*kind\s*=\s*branch\s*;)',
+    'kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;',
+    content
+)
+
+# Also fix any branch = master; that might be in the Alderis section specifically
+content = re.sub(
+    r'(repositoryURL = "https://github.com/elihwyma/Alderis\.git";\s*requirement = \{\s*kind = branch;\s*branch = master\s*;)',
+    'repositoryURL = "https://github.com/elihwyma/Alderis.git";\n\t\t\trequirement = {\n\t\t\t\tkind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;',
+    content
+)
+
+with open('Sileo.xcodeproj/project.pbxproj', 'w') as f:
+    f.write(content)
+
+print("Alderis dependency updated to 1.2.4+")
+PYEOF
+          python3 /tmp/fix_alderis.py
 
       - name: Setup Procursus build environment
         run: |
