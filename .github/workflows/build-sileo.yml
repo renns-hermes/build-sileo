@@ -1,59 +1,112 @@
 name: Build Fixed Sileo for Procursus rootless (iphoneos-arm64)
-'on':
+
+on:
   workflow_dispatch:
     inputs:
       sileo_ref:
-        description: Sileo git ref (tag/branch/commit)
+        description: 'Sileo git ref (tag/branch/commit)'
         required: true
-        default: 2.5.1
+        default: '2.5.1'
+
 concurrency:
   group: build-sileo
   cancel-in-progress: false
+
 jobs:
   build:
     runs-on: macos-latest
     timeout-minutes: 90
+
     steps:
-    - name: Checkout Sileo (upstream)
-      uses: actions/checkout@v4
-      with:
-        repository: Sileo/Sileo
-        ref: ${{ github.event.inputs.sileo_ref }}
-        path: Sileo
-    - name: 'Apply iPad queue button fix (RootHide PR #1 commit da15c83)'
-      run: "cd Sileo\npython3 << 'PYEOF'\nimport re\n\n# Fix PackageListViewController.swift\nwith open('Sileo/UI/PackageListViewController/PackageListViewController.swift', 'r') as f:\n    content = f.read()\n\n# 1. Add instance variables after prevSearchText\ncontent = content.replace(\n    'private var prevSearchText: String?',\n    '''private var prevSearchText: String?\n    private var preservedSearchTextDuringProgrammaticDismiss: String?\n    private var pendingPackageControllerAfterSearchDismiss: PackageActions?\n    private var shouldPreserveSearchStateOnDismiss = false'''\n)\n\n# 2. Fix searchController setup\nold_search_setup = '''        searchController.searchBar.delegate = self\n        searchController.searchResultsUpdater = self\n        searchController.obscuresBackgroundDuringPresentation = false\n        searchController.hidesNavigationBarDuringPresentation = true'''\n\nnew_search_setup = '''        searchController.searchBar.delegate = self\n        searchController.delegate = self\n        searchController.searchResultsUpdater = self\n        searchController.obscuresBackgroundDuringPresentation = false\n        // Search results are rendered by this controller itself; hiding the navigation bar\n        // during presentation causes the search bar to get lost after push/pop on iPad.\n        searchController.hidesNavigationBarDuringPresentation = false'''\n\ncontent = content.replace(old_search_setup, new_search_setup)\n\n# 3. Replace navigationItem.searchController assignment\nold_navitem = '''        self.navigationItem.hidesSearchBarWhenScrolling = false\n        self.navigationItem.searchController = searchController'''\nnew_navitem = '''        ensureSearchControllerAttached()'''\ncontent = content.replace(old_navitem, new_navitem)\n\n# 4. Add ensureSearchControllerAttached() in viewWillAppear and viewDidAppear\nold_viewwillappear = '''    override func viewWillAppear(_ animated: Bool) {\n        super.viewWillAppear(animated)\n        updateSileoColors()'''\nnew_viewwillappear = '''    override func viewWillAppear(_ animated: Bool) {\n        super.viewWillAppear(animated)\n        updateSileoColors()\n        ensureSearchControllerAttached()'''\ncontent = content.replace(old_viewwillappear, new_viewwillappear)\n\nold_viewdidappear = '''    override func viewDidAppear(_ animated: Bool) {\n        super.viewDidAppear(animated)\n        self.navigationController?.navigationBar._hidesShadow = true'''\nnew_viewdidappear = '''    override func viewDidAppear(_ animated: Bool) {\n        super.viewDidAppear(animated)\n        self.navigationController?.navigationBar._hidesShadow = true\n        ensureSearchControllerAttached()'''\ncontent = content.replace(old_viewdidappear, new_viewdidappear)\n\n# 5. Change tap recognizer target\nold_tap = '''        let tapRecognizer = UITapGestureRecognizer(target: searchController.searchBar, action: #selector(UISearchBar.resignFirstResponder))'''\nnew_tap = '''        let tapRecognizer = UITapGestureRecognizer(target: self, action: #selector(dismissSearchControllerPreservingState))'''\ncontent = content.replace(old_tap, new_tap)\n\n# 6. Fix gestureRecognizer\nold_gesture = '''    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {\n        searchController.searchBar.isFirstResponder ?? false'''\nnew_gesture = '''    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {\n        guard showSearchField, searchController.isActive || (searchController.searchBar.isFirstResponder ?? false) else {\n            return false\n        }\n\n        var currentView: UIView? = touch.view\n        while let view = currentView {\n            if view is UICollectionViewCell || view is UICollectionReusableView || view is UIControl {\n                return false\n            }\n            currentView = view.superview\n        }\n        return true'''\ncontent = content.replace(old_gesture, new_gesture)\n\n# 7. Fix collectionView didSelectItemAt\nold_didselect = '''    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {\n        collectionView.deselectItem(at: indexPath, animated: true)\n        guard let pvc = self.controller(indexPath: indexPath) else { return }\n        self.navigationController?.pushViewController(pvc, animated: true)'''\nnew_didselect = '''    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {\n        collectionView.deselectItem(at: indexPath, animated: true)\n        guard let pvc = self.controller(indexPath: indexPath) else { return }\n        if showSearchField and searchController.isActive {\n            pendingPackageControllerAfterSearchDismiss = pvc\n            dismissSearchControllerPreservingState()\n            return\n        }\n        searchController.searchBar.resignFirstResponder()\n        self.navigationController?.pushViewController(pvc, animated: true)'''\ncontent = content.replace(old_didselect, new_didselect)\n\n# 8. Fix previewingContext commit\nold_preview = '''    func previewingContext(_ previewingContext: UIViewControllerPreviewing, commit viewControllerToCommit: UIViewController) {\n        self.navigationController?.pushViewController(viewControllerToCommit, animated: true)'''\nnew_preview = '''    func previewingContext(_ previewingContext: UIViewControllerPreviewing, commit viewControllerToCommit: UIViewController) {\n        if showSearchField and searchController.isActive {\n            pendingPackageControllerAfterSearchDismiss = viewControllerToCommit as? PackageActions\n            dismissSearchControllerPreservingState()\n            return\n        }\n        searchController.searchBar.resignFirstResponder()\n        self.navigationController?.pushViewController(viewControllerToCommit, animated: true)'''\ncontent = content.replace(old_preview, new_preview)\n\n# 9. Fix searchBarCancelButtonClicked\nold_cancel = '''    func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {\n        NSLog(\"SileoLog: searchBarCancelButtonClicked \\\\\\(searchBar)\")\n        self.provisionalPackages.removeAll()'''\nnew_cancel = '''    func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {\n        NSLog(\"SileoLog: searchBarCancelButtonClicked \\\\\\(searchBar)\")\n        if shouldPreserveSearchStateOnDismiss {\n            return\n        }\n        self.provisionalPackages.removeAll()'''\ncontent = content.replace(old_cancel, new_cancel)\n\n# 10. Add searchBar.resignFirstResponder() after searchHistory.insert\nold_history = '''                if UserDefaults.standard.bool(forKey: \"ShowSearchHistory\", fallback: true) {\n                    searchHistory.insert(text, at: 0)\n                }\n\n                CanisterResolver.shared.fetch(text) { change in'''\nnew_history = '''                if UserDefaults.standard.bool(forKey: \"ShowSearchHistory\", fallback: true) {\n                    searchHistory.insert(text, at: 0)\n                }\n                searchBar.resignFirstResponder()\n\n                CanisterResolver.shared.fetch(text) { change in'''\ncontent = content.replace(old_history, new_history)\n\n# 11. Add UISearchControllerDelegate extension\nold_searchbar_end = '''                }\n            }\n        }\n    }\n}\n\nextension PackageListViewController: UISearchResultsUpdating {'''\nnew_searchbar_end = '''                }\n            }\n        }\n    }\n}\n\nextension PackageListViewController: UISearchControllerDelegate {\n    func didDismissSearchController(_ searchController: UISearchController) {\n        ensureSearchControllerAttached()\n        if shouldPreserveSearchStateOnDismiss {\n            shouldPreserveSearchStateOnDismiss = false\n            searchController.searchBar.text = preservedSearchTextDuringProgrammaticDismiss\n            preservedSearchTextDuringProgrammaticDismiss = nil\n            updateSearchResults(for: searchController)\n        }\n        if let pendingController = pendingPackageControllerAfterSearchDismiss {\n            pendingPackageControllerAfterSearchDismiss = nil\n            navigationController?.pushViewController(pendingController, animated: true)\n        }\n    }\n}\n\nextension PackageListViewController: UISearchResultsUpdating {'''\ncontent = content.replace(old_searchbar_end, new_searchbar_end)\n\n# 12. Fix updateSearchResultsForSearchController\nold_update = '''        func handleResponse(_ response: UpdateType) {\n            switch response {\n            case .nothing: return'''\nnew_update = '''        if shouldPreserveSearchStateOnDismiss {\n            if let preservedTextDuringDismiss = preservedSearchTextDuringProgrammaticDismiss,\n               (searchController.searchBar.text ?? \"\").isEmpty {\n                searchController.searchBar.text = preservedTextDuringDismiss\n            }\n            return\n        }\n        func handleResponse(_ response: UpdateType) {\n            switch response {\n            case .nothing: return'''\ncontent = content.replace(old_update, new_update)\n\n# 13. Add helper methods\nold_trait = '''    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {\n        updateSileoColors()'''\nnew_trait = '''    private func ensureSearchControllerAttached() {\n        guard isViewLoaded else {\n            return\n        }\n        if navigationItem.searchController !== searchController {\n            navigationItem.searchController = searchController\n        }\n        navigationItem.hidesSearchBarWhenScrolling = false\n    }\n\n    @objc private func dismissSearchControllerPreservingState() {\n        guard showSearchField else {\n            return\n        }\n        let currentSearchText = searchController.searchBar.text\n        guard searchController.isActive || (searchController.searchBar.isFirstResponder ?? false) else {\n            searchController.searchBar.resignFirstResponder()\n\
-        \            ensureSearchControllerAttached()\n            return\n        }\n        shouldPreserveSearchStateOnDismiss = true\n        preservedSearchTextDuringProgrammaticDismiss = currentSearchText\n        searchController.isActive = false\n    }\n\n    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {\n        updateSileoColors()'''\ncontent = content.replace(old_trait, new_trait)\n\nwith open('Sileo/UI/PackageListViewController/PackageListViewController.swift', 'w') as f:\n    f.write(content)\n\nprint(\"PackageListViewController.swift patched\")\n\n# Fix TabBarController.swift\nwith open('Sileo/UI/TabBarController/TabBarController.swift', 'r') as f:\n    content = f.read()\n\n# Add resetStalePopupStateIfNeeded and handleApplicationDidBecomeActive\nold_popup = '''        queue.setSpecific(key: popupQueueKey, value: popupQueueContext)\n        return queue\n    }()\n\n    override func viewDidLoad() {'''\nnew_popup = '''        queue.setSpecific(key: popupQueueKey, value: popupQueueContext)\n        return queue\n    }()\n\n    private func resetStalePopupStateIfNeeded() {\n        guard popupIsPresented, popupBar.superview == nil else {\n            return\n        }\n        NSLog(\"SileoLog: reset stale popupIsPresented state\")\n        popupIsPresented = false\n    }\n\n    @objc private func handleApplicationDidBecomeActive() {\n        resetStalePopupStateIfNeeded()\n        updatePopup(animated: false)\n    }\n\n    override func viewDidLoad() {'''\ncontent = content.replace(old_popup, new_popup)\n\n# Add NotificationCenter observer\nold_viewdidload = '''    override func viewDidLoad() {\n        super.viewDidLoad()\n        \n        delegate = self\n        TabBarController.singleton = self'''\nnew_viewdidload = '''    override func viewDidLoad() {\n        super.viewDidLoad()\n        \n        delegate = self\n        TabBarController.singleton = self\n        NotificationCenter.default.addObserver(self, selector: #selector(handleApplicationDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)'''\ncontent = content.replace(old_viewdidload, new_viewdidload)\n\nwith open('Sileo/UI/TabBarController/TabBarController.swift', 'w') as f:\n    f.write(content)\n\nprint(\"TabBarController.swift patched\")\nPYEOF"
-    - name: Fix Alderis dependency for Swift 6 / Xcode 26 compatibility
-      run: "cd Sileo\npython3 << 'PYEOF'\nimport re\n\nwith open('Sileo.xcodeproj/project.pbxproj', 'r') as f:\n    content = f.read()\n\n# Fix Alderis package references - change branch to upToNextMajorVersion with minimumVersion 1.2.4\n# Pattern for: branch = \"spm-fixes\"; kind = branch;\ncontent = re.sub(\n    r'(branch\\\\s*=\\\\s*\"spm-fixes\"\\\\s*;\\\\s*kind\\\\s*=\\\\s*branch\\\\s*;)',\n    'kind = upToNextMajorVersion;\\\\n\\\\t\\\\t\\\\t\\\\tminimumVersion = 1.2.4;',\n    content\n)\n\n# Pattern for: branch = \"master\"; kind = branch; (for Alderis specifically)\ncontent = re.sub(\n    r'(repositoryURL = \"https://github.com/elihwyma/Alderis\\\\.git\";\\\\s*requirement = \\\\{\\\\s*kind = branch;\\\\s*branch = \"master\"\\\\s*;)',\n    'repositoryURL = \"https://github.com/elihwyma/Alderis.git\";\\\\n\\\\t\\\\t\\\\trequirement = {\\\\n\\\\t\\\\t\\\\t\\\\tkind = upToNextMajorVersion;\\\\n\\\\t\\\\t\\\\t\\\\tminimumVersion = 1.2.4;',\n    content\n)\n\n# Also fix any remaining branch = \"master\"; kind = branch; in Alderis context\ncontent = re.sub(\n    r'(repositoryURL = \"https://github.com/elihwyma/Alderis\\\\.git\";\\\\s*requirement = \\\\{\\\\s*kind = branch;\\\\s*branch = \"spm-fixes\"\\\\s*;)',\n    'repositoryURL = \"https://github.com/elihwyma/Alderis.git\";\\\\n\\\\t\\\\t\\\\trequirement = {\\\\n\\\\t\\\\t\\\\t\\\\tkind = upToNextMajorVersion;\\\\n\\\\t\\\\t\\\\t\\\\tminimumVersion = 1.2.4;',\n    content\n)\n\nwith open('Sileo.xcodeproj/project.pbxproj', 'w') as f:\n    f.write(content)\n\nprint(\"Alderis dependency updated to 1.2.4+\")\nPYEOF"
-    - name: Verify fixes applied
-      run: 'cd Sileo
+      - name: Checkout Sileo (upstream)
+        uses: actions/checkout@v4
+        with:
+          repository: Sileo/Sileo
+          ref: ${{ github.event.inputs.sileo_ref }}
+          path: Sileo
 
-        echo "=== Checking PackageListViewController.swift ==="
+      - name: Checkout scripts
+        uses: actions/checkout@v4
+        with:
+          path: scripts
+          repository: renns-hermes/build-sileo
+          ref: main
+          sparse-checkout: scripts
 
-        grep -n "preservedSearchTextDuringProgrammaticDismiss\|ensureSearchControllerAttached\|dismissSearchControllerPreservingState" Sileo/UI/PackageListViewController/PackageListViewController.swift
+      - name: Apply iPad queue button fix (RootHide PR #1 commit da15c83)
+        run: cd Sileo && python3 ../scripts/apply_ipad_fix.py
 
-        echo "=== Checking TabBarController.swift ==="
+      - name: Fix Alderis dependency for Swift 6 / Xcode 26 compatibility
+        run: cd Sileo && python3 ../scripts/fix_alderis.py
 
-        grep -n "resetStalePopupStateIfNeeded\|handleApplicationDidBecomeActive" Sileo/UI/TabBarController/TabBarController.swift
+      - name: Verify fixes applied
+        run: |
+          cd Sileo
+          echo "=== Checking PackageListViewController.swift ==="
+          grep -n "preservedSearchTextDuringProgrammaticDismiss\|ensureSearchControllerAttached\|dismissSearchControllerPreservingState" Sileo/UI/PackageListViewController/PackageListViewController.swift
+          echo "=== Checking TabBarController.swift ==="
+          grep -n "resetStalePopupStateIfNeeded\|handleApplicationDidBecomeActive" Sileo/UI/TabBarController/TabBarController.swift
+          echo "=== Checking Alderis in pbxproj ==="
+          grep -A2 -B2 "Alderis" Sileo.xcodeproj/project.pbxproj | head -30
 
-        echo "=== Checking Alderis in pbxproj ==="
+      - name: Install build dependencies
+        run: brew install ldid dpkg
 
-        grep -A2 -B2 "Alderis" Sileo.xcodeproj/project.pbxproj | head -30'
-    - name: Install build dependencies
-      run: brew install ldid dpkg
-    - name: Remove Package.resolved to force re-resolution
-      run: cd Sileo && rm -f Sileo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
-    - name: Clean package cache and derived data
-      run: cd Sileo && rm -rf build Sileo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved ~/Library/Caches/org.swift.swiftpm ~/Library/Developer/Xcode/DerivedData/Sileo-*
-    - name: Resolve package dependencies
-      run: cd Sileo && xcodebuild -resolvePackageDependencies -project Sileo.xcodeproj -scheme Sileo -sdk iphoneos -configuration Release 2>&1 | tee resolve.log
-    - name: Build Sileo for iphoneos-arm64 (rootless)
-      run: "cd Sileo\n# Use the RootHide build script\nif [ -f Scripts/build_packages.sh ]; then\n  SILEO_PLATFORM=iphoneos-arm64 ./Scripts/build_packages.sh 2>&1 | tee build.log\nelse\n  xcodebuild \\\n    -project Sileo.xcodeproj \\\n    -scheme Sileo \\\n    -configuration Release \\\n    -sdk iphoneos \\\n    -arch arm64 \\\n    -derivedDataPath build \\\n    CODE_SIGNING_ALLOWED=NO \\\n    CODE_SIGN_IDENTITY=\"\" \\\n    PROVISIONING_PROFILE=\"\" \\\n    BUILD_LIBRARY_FOR_DISTRIBUTION=YES 2>&1 | tee build.log\nfi"
-    - name: Find and package .deb
-      run: "cd Sileo\nDEB_FILE=$(find . -name \"*.deb\" -path \"*iphoneos-arm64*\" | head -1)\nif [ -z \"$DEB_FILE\" ]; then\n  DEB_FILE=$(find . -name \"org.coolstar.sileo_*_iphoneos-arm64.deb\" | head -1)\nfi\nif [ -z \"$DEB_FILE\" ]; then\n  DEB_FILE=$(find . -name \"*.deb\" | head -1)\nfi\n\nif [ -n \"$DEB_FILE\" ]; then\n  echo \"Found .deb: $DEB_FILE\"\n  cp \"$DEB_FILE\" sileo-fixed_${{ github.event.inputs.sileo_ref }}_iphoneos-arm64.deb\nelse\n  echo \"ERROR: No .deb found!\"\n  find . -name \"*.deb\"\n  exit 1\nfi"
-    - name: Upload .deb artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: sileo-fixed-iphoneos-arm64
-        path: Sileo/sileo-fixed_*.deb
-        retention-days: 7
+      - name: Remove Package.resolved to force re-resolution
+        run: cd Sileo && rm -f Sileo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+      - name: Clean package cache and derived data
+        run: cd Sileo && rm -rf build Sileo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved ~/Library/Caches/org.swift.swiftpm ~/Library/Developer/Xcode/DerivedData/Sileo-*
+
+      - name: Resolve package dependencies
+        run: cd Sileo && xcodebuild -resolvePackageDependencies -project Sileo.xcodeproj -scheme Sileo -sdk iphoneos -configuration Release 2>&1 | tee resolve.log
+
+      - name: Patch Alderis ColorPickerTab override issue
+        run: cd Sileo && python3 ../scripts/patch_alderis.py
+
+      - name: Build Sileo for iphoneos-arm64 (rootless)
+        run: |
+          cd Sileo
+          # Use the RootHide build script
+          if [ -f Scripts/build_packages.sh ]; then
+            SILEO_PLATFORM=iphoneos-arm64 ./Scripts/build_packages.sh 2>&1 | tee build.log
+          else
+            xcodebuild \
+              -project Sileo.xcodeproj \
+              -scheme Sileo \
+              -configuration Release \
+              -sdk iphoneos \
+              -arch arm64 \
+              -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGN_IDENTITY="" \
+              PROVISIONING_PROFILE="" \
+              BUILD_LIBRARY_FOR_DISTRIBUTION=YES 2>&1 | tee build.log
+          fi
+
+      - name: Find and package .deb
+        run: |
+          cd Sileo
+          DEB_FILE=$(find . -name "*.deb" -path "*iphoneos-arm64*" | head -1)
+          if [ -z "$DEB_FILE" ]; then
+            DEB_FILE=$(find . -name "org.coolstar.sileo_*_iphoneos-arm64.deb" | head -1)
+          fi
+          if [ -z "$DEB_FILE" ]; then
+            DEB_FILE=$(find . -name "*.deb" | head -1)
+          fi
+          
+          if [ -n "$DEB_FILE" ]; then
+            echo "Found .deb: $DEB_FILE"
+            cp "$DEB_FILE" sileo-fixed_${{ github.event.inputs.sileo_ref }}_iphoneos-arm64.deb
+          else
+            echo "ERROR: No .deb found!"
+            find . -name "*.deb"
+            exit 1
+          fi
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sileo-fixed-iphoneos-arm64
+          path: Sileo/sileo-fixed_*.deb
+          retention-days: 7
