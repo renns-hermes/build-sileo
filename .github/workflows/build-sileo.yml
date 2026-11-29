@@ -41,6 +41,8 @@ jobs:
         grep -A2 -B2 "Alderis" Sileo.xcodeproj/project.pbxproj | head -30'
     - name: Install build dependencies
       run: brew install ldid dpkg
+    - name: Remove Package.resolved to force re-resolution
+      run: cd Sileo && rm -f Sileo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
     - name: Build Sileo for iphoneos-arm64 (rootless)
       run: "cd Sileo\n# Use the RootHide build script\nif [ -f Scripts/build_packages.sh ]; then\n  SILEO_PLATFORM=iphoneos-arm64 ./Scripts/build_packages.sh 2>&1 | tee build.log\nelse\n  xcodebuild \\\n    -project Sileo.xcodeproj \\\n    -scheme Sileo \\\n    -configuration Release \\\n    -sdk iphoneos \\\n    -arch arm64 \\\n    -derivedDataPath build \\\n    CODE_SIGNING_ALLOWED=NO \\\n    CODE_SIGN_IDENTITY=\"\" \\\n    PROVISIONING_PROFILE=\"\" \\\n    BUILD_LIBRARY_FOR_DISTRIBUTION=YES 2>&1 | tee build.log\nfi"
     - name: Find and package .deb
