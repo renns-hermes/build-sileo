@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-13  # Xcode 15.x - compatible with Sileo 2.5.1
+    runs-on: macos-latest  # Use latest macOS runner for maximum availability
     timeout-minutes: 90
 
     steps:
