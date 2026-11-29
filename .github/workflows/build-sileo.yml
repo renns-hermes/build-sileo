@@ -260,40 +260,11 @@ jobs:
           cd Sileo
           # Update Alderis to 1.2.4+ which fixes Swift 6 / iOS 18 SDK compatibility
           # Fixes: "Property 'tab' with type 'ColorPickerTab' cannot override a property with type 'UITab?'"
-          cat > /tmp/fix_alderis.py << 'PYEOF'
-import re
-
-with open('Sileo.xcodeproj/project.pbxproj', 'r') as f:
-    content = f.read()
-
-# Fix both Alderis package references (there are two in the file)
-# Pattern 1: branch = master; -> kind = upToNextMajorVersion; minimumVersion = 1.2.4;
-content = re.sub(
-    r'(\s*branch\s*=\s*master\s*;\s*kind\s*=\s*branch\s*;)',
-    'kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;',
-    content
-)
-
-# Pattern 2: branch = spm-fixes; -> kind = upToNextMajorVersion; minimumVersion = 1.2.4;
-content = re.sub(
-    r'(\s*branch\s*=\s*spm-fixes\s*;\s*kind\s*=\s*branch\s*;)',
-    'kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;',
-    content
-)
-
-# Also fix any branch = master; that might be in the Alderis section specifically
-content = re.sub(
-    r'(repositoryURL = "https://github.com/elihwyma/Alderis\.git";\s*requirement = \{\s*kind = branch;\s*branch = master\s*;)',
-    'repositoryURL = "https://github.com/elihwyma/Alderis.git";\n\t\t\trequirement = {\n\t\t\t\tkind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;',
-    content
-)
-
-with open('Sileo.xcodeproj/project.pbxproj', 'w') as f:
-    f.write(content)
-
-print("Alderis dependency updated to 1.2.4+")
-PYEOF
-          python3 /tmp/fix_alderis.py
+          # The Alderis package references use branch = "spm-fixes" and branch = "master"
+          # Need to change to kind = upToNextMajorVersion; minimumVersion = 1.2.4;
+          sed -i '' 's/branch = "spm-fixes";/kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;/' Sileo.xcodeproj/project.pbxproj
+          sed -i '' 's/branch = "master";/kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;/' Sileo.xcodeproj/project.pbxproj
+          sed -i '' 's/kind = branch;/kind = upToNextMajorVersion;/' Sileo.xcodeproj/project.pbxproj
 
       - name: Setup Procursus build environment
         run: |
