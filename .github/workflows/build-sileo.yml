@@ -257,6 +257,16 @@ jobs:
           # If patch fails, try with --reject to see what applies
           git apply --reject --whitespace=nowarn /tmp/ipad_queue_fix.patch 2>&1 | head -20
 
+      - name: Fix Alderis dependency for Swift 6 / Xcode 26 compatibility
+        run: |
+          cd Sileo
+          # Update Alderis to 1.2.4+ which fixes Swift 6 / iOS 18 SDK compatibility
+          # Fixes: "Property 'tab' with type 'ColorPickerTab' cannot override a property with type 'UITab?'"
+          sed -i '' 's/branch = master;/kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;/' Sileo.xcodeproj/project.pbxproj
+          sed -i '' 's/branch = master;/kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;/' Sileo.xcodeproj/project.pbxproj
+          # Also fix the spm-fixes branch reference
+          sed -i '' 's/branch = spm-fixes;/kind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = 1.2.4;/' Sileo.xcodeproj/project.pbxproj
+
       - name: Setup Procursus build environment
         run: |
           # Clone Procursus and use their build script
